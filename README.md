@@ -26,7 +26,13 @@
 
 ## 界面
 
-> 可交互界面预览：[docs/interface-preview.html](docs/interface-preview.html) — 下载后用浏览器打开，可切换深色 / 浅色、展开诊断 / 记录 / 设置 / 关于四个面板。
+| 深色 · 展开「设置」 | 浅色 · 展开「关于」 |
+| --- | --- |
+| <img src="screenshots/popover-1.1.3-dark.png" width="300" alt="深色主题，设置面板内容一次显示完"> | <img src="screenshots/popover-1.1.3-light.png" width="300" alt="浅色主题，右上角主题切换按钮"> |
+
+左：深色主题，设置的所有分组一次显示完、无空白、无需滚动；右：浅色主题，右上角太阳按钮即主题切换。
+
+**可交互界面预览**：[在线打开（渲染后的页面）](https://ming-wei187.github.io/GateSwitch/interface-preview.html) — 可切换深色 / 浅色、展开诊断 / 记录 / 设置 / 关于四个面板。源文件在 [docs/interface-preview.html](docs/interface-preview.html)（GitHub 仓库里只会显示 HTML 源码，需下载后用浏览器打开）。
 
 点菜单栏图标打开一个小面板：
 
