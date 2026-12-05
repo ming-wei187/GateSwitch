@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GateSwitch 1.1.3 · 界面预览</title>
+<style>
+  :root {
+    --win-bg: rgba(246, 246, 248, 0.94);
+    --win-border: rgba(0, 0, 0, 0.12);
+    --text: #1c1c1e;
+    --secondary: rgba(0, 0, 0, 0.52);
+    --tertiary: rgba(0, 0, 0, 0.32);
+    --card: rgba(0, 0, 0, 0.035);
+    --card-border: rgba(0, 0, 0, 0.075);
+    --btn: rgba(0, 0, 0, 0.055);
+    --accent: #007aff;
+    --blue: #007aff;
+    --teal: #30b0c0;
+    --green: #28a745;
+    --red: #e5484d;
+    --orange: #e08b25;
+    --page: linear-gradient(160deg, #eef1f6 0%, #dfe5ee 55%, #e9edf4 100%);
+    --shadow: 0 24px 60px rgba(28, 38, 60, 0.22), 0 4px 14px rgba(28, 38, 60, 0.10);
+    --divider: rgba(0, 0, 0, 0.10);
+  }
+  body[data-theme="dark"] {
+    --win-bg: rgba(42, 40, 45, 0.93);
+    --win-border: rgba(255, 255, 255, 0.13);
+    --text: #f2f2f5;
+    --secondary: rgba(255, 255, 255, 0.56);
+    --tertiary: rgba(255, 255, 255, 0.34);
+    --card: rgba(255, 255, 255, 0.055);
+    --card-border: rgba(255, 255, 255, 0.09);
+    --btn: rgba(255, 255, 255, 0.075);
+    --accent: #0a84ff;
+    --blue: #0a84ff;
+    --teal: #40c8c0;
+    --green: #30d158;
+    --red: #ff453a;
+    --orange: #ff9f0a;
+    --page: linear-gradient(160deg, #1b1d24 0%, #262a34 55%, #1d2029 100%);
+    --shadow: 0 24px 60px rgba(0, 0, 0, 0.55), 0 4px 14px rgba(0, 0, 0, 0.35);
+    --divider: rgba(255, 255, 255, 0.12);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", sans-serif;
+    background: var(--page);
+    color: var(--text);
+    -webkit-font-smoothing: antialiased;
+    transition: background .3s ease, color .3s ease;
+  }
+  .page { max-width: 940px; margin: 0 auto; padding: 44px 24px 60px; }
+  header { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; margin-bottom: 30px; }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 650; letter-spacing: -.3px; }
+  .sub { margin: 0; font-size: 13px; color: var(--secondary); }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+  .ctl {
+    border: 1px solid var(--card-border); background: var(--card); color: var(--secondary);
+    font: inherit; font-size: 12px; padding: 7px 13px; border-radius: 8px; cursor: pointer;
+    transition: .18s ease;
+  }
+  .ctl:hover { color: var(--text); border-color: var(--accent); }
+  .ctl.on { color: #fff; background: var(--accent); border-color: var(--accent); }
+
+  .stage { display: flex; gap: 34px; align-items: flex-start; flex-wrap: wrap; }
+
+  /* simulated menu bar */
+  .menubar-wrap { width: 336px; flex: 0 0 336px; }
+  .menubar {
+    height: 26px; border-radius: 7px 7px 0 0; margin-bottom: 0;
+    background: var(--win-bg); border: 1px solid var(--win-border); border-bottom: none;
+    display: flex; align-items: center; justify-content: flex-end; gap: 9px; padding: 0 10px;
+    backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  }
+  .menubar .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--tertiary); }
+  .menubar .bars { display: flex; gap: 3px; align-items: center; }
+  .menubar .bars i { display: block; width: 11px; height: 3px; border-radius: 2px; background: var(--tertiary); }
+  .menubar svg { width: 14px; height: 14px; fill: var(--text); opacity: .85; }
+
+  .window {
+    width: 336px; border-radius: 0 0 14px 14px; overflow: hidden;
+    background: var(--win-bg); border: 1px solid var(--win-border); border-top: none;
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(28px) saturate(160%); -webkit-backdrop-filter: blur(28px) saturate(160%);
+    transition: background .3s ease;
+  }
+  .win-inner { padding: 14px; }
+
+  .hdr { display: flex; align-items: center; gap: 9px; margin-bottom: 11px; }
+  .app-icon {
+    width: 26px; height: 26px; border-radius: 6px; flex: 0 0 26px;
+    background: linear-gradient(180deg, var(--accent), color-mix(in srgb, var(--accent) 70%, transparent));
+    display: grid; place-items: center;
+  }
+  .app-icon svg { width: 14px; height: 14px; fill: #fff; }
+  .hdr-txt { flex: 1; min-width: 0; }
+  .hdr-txt b { display: block; font-size: 13.5px; font-weight: 650; }
+  .hdr-txt span { display: block; font-size: 10px; color: var(--secondary); margin-top: 1px; }
+  .ibtn {
+    width: 24px; height: 24px; border-radius: 6px; background: var(--btn);
+    display: grid; place-items: center; cursor: pointer; border: none; color: var(--secondary);
+    transition: .18s ease;
+  }
+  .ibtn:hover { color: var(--accent); }
+  .ibtn.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
+  .ibtn svg { width: 12px; height: 12px; fill: currentColor; }
+
+  .status-card {
+    position: relative; border-radius: 12px; padding: 12px; margin-bottom: 11px;
+    display: flex; align-items: center; gap: 10px; overflow: hidden;
+    background: linear-gradient(135deg, color-mix(in srgb, var(--stateColor) 17%, transparent), color-mix(in srgb, var(--stateColor) 5%, transparent));
+    border: 1px solid color-mix(in srgb, var(--stateColor) 24%, transparent);
+    --stateColor: var(--blue);
+    transition: background .3s ease, border-color .3s ease;
+  }
+  .status-card::before {
+    content: ""; position: absolute; left: 3px; top: 10px; bottom: 10px; width: 3px;
+    border-radius: 2px; background: var(--stateColor);
+  }
+  .status-ico {
+    width: 36px; height: 36px; border-radius: 50%; flex: 0 0 36px; display: grid; place-items: center;
+    background: color-mix(in srgb, var(--stateColor) 15%, transparent);
+  }
+  .status-ico svg { width: 17px; height: 17px; fill: var(--stateColor); }
+  .status-body { flex: 1; min-width: 0; }
+  .status-body b { display: block; font-size: 13px; font-weight: 650; }
+  .status-body .ip {
+    display: block; font-size: 16px; font-weight: 500; color: var(--secondary); margin: 2px 0;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace; letter-spacing: -.2px;
+  }
+  .status-body small { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--secondary); }
+  .status-body small svg { width: 9px; height: 9px; fill: var(--green); }
+  .toggle {
+    width: 38px; height: 22px; border-radius: 11px; flex: 0 0 38px; position: relative;
+    background: var(--stateColor); cursor: pointer; transition: .28s ease;
+  }
+  .toggle::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: .28s cubic-bezier(.3,1.4,.5,1);
+  }
+  .toggle.off { background: color-mix(in srgb, var(--tertiary) 55%, transparent); }
+  .toggle.off::after { transform: translateX(0); background: #fff; }
+  .toggle.on::after { transform: translateX(16px); }
+
+  .card {
+    border-radius: 10px; border: 1px solid var(--card-border); background: var(--card);
+    padding: 10px; margin-bottom: 11px;
+  }
+  .card-hd { display: flex; align-items: center; gap: 5px; margin-bottom: 6px; }
+  .card-hd svg { width: 10px; height: 10px; fill: var(--secondary); }
+  .card-hd b { font-size: 11px; font-weight: 600; color: var(--secondary); }
+  .card-hd .spacer { flex: 1; }
+  .copy { display: flex; align-items: center; gap: 3px; font-size: 10px; color: var(--accent); cursor: pointer; }
+  .copy svg { width: 10px; height: 10px; fill: currentColor; }
+  .card .rule { height: 1px; background: var(--divider); opacity: .5; margin-bottom: 5px; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 11px; }
+  .row svg { width: 10px; height: 10px; fill: var(--tertiary); flex: 0 0 13px; }
+  .row .lbl { color: var(--secondary); }
+  .row .spacer { flex: 1; }
+  .row .val { color: var(--text); font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10.5px; }
+  .row .val.plain { font-family: inherit; font-size: 11px; }
+
+  .banner {
+    display: flex; align-items: flex-start; gap: 7px; padding: 8px; border-radius: 8px;
+    background: color-mix(in srgb, var(--bannerColor) 10%, transparent); margin-bottom: 11px;
+    font-size: 11px; color: var(--secondary);
+    --bannerColor: var(--green);
+  }
+  .banner svg { width: 11px; height: 11px; fill: var(--bannerColor); flex: 0 0 11px; margin-top: 1px; }
+
+  .tabs { display: flex; gap: 6px; margin-bottom: 11px; }
+  .tab {
+    flex: 1; display: flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 6px 0; border-radius: 7px; background: var(--btn); color: var(--secondary);
+    font-size: 11px; cursor: pointer; border: none; font-family: inherit; transition: .18s ease;
+  }
+  .tab svg { width: 10px; height: 10px; fill: currentColor; }
+  .tab:hover { color: var(--text); }
+  .tab.on { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+
+  /* Height follows the content: no fixed box, no dead space, no scrolling. */
+  .panel { margin-bottom: 11px; }
+  .panel:empty { display: none; }
+  .panel > .group:last-child { margin-bottom: 0; }
+
+  .group { border-radius: 10px; border: 1px solid var(--card-border); background: var(--card); padding: 10px; margin-bottom: 9px; }
+  .group-hd { display: flex; align-items: center; gap: 5px; margin-bottom: 8px; }
+  .group-hd svg { width: 10px; height: 10px; fill: var(--secondary); }
+  .group-hd b { font-size: 11px; font-weight: 600; color: var(--secondary); }
+  .field { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .field label { width: 100px; flex: 0 0 100px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .input {
+    flex: 1; min-width: 0; border-radius: 6px; border: 1px solid var(--card-border);
+    background: var(--btn); color: var(--text); padding: 4px 7px;
+    font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 11px;
+  }
+  .valid { width: 12px; height: 12px; fill: var(--green); flex: 0 0 12px; }
+  .hint { font-size: 10px; color: var(--secondary); line-height: 1.5; margin: 2px 0 0; }
+  .switchline { display: flex; align-items: center; gap: 8px; font-size: 11px; padding: 3px 0; }
+  .switchline .mini { width: 26px; height: 15px; border-radius: 8px; background: var(--accent); position: relative; flex: 0 0 26px; }
+  .switchline .mini::after { content: ""; position: absolute; top: 2px; left: 13px; width: 11px; height: 11px; border-radius: 50%; background: #fff; }
+  .switchline .mini.off { background: var(--tertiary); }
+  .switchline .mini.off::after { left: 2px; }
+
+  .diag-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; font-size: 11px; border-bottom: 1px solid var(--divider); }
+  .diag-row:last-child { border-bottom: none; }
+  .diag-row svg { width: 11px; height: 11px; flex: 0 0 11px; }
+  .diag-row .ok { fill: var(--green); }
+  .diag-row .bad { fill: var(--red); }
+  .diag-row .t { color: var(--text); }
+  .diag-row .g { color: var(--secondary); font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10px; }
+  .diag-row .spacer { flex: 1; }
+  .diag-row .d { font-family: "SF Mono", ui-monospace, Menlo, monospace; font-size: 10px; color: var(--secondary); }
+  .primary-btn {
+    border: none; border-radius: 6px; background: var(--accent); color: #fff;
+    font-family: inherit; font-size: 11px; padding: 5px 11px; cursor: pointer;
+  }
+  .hist { display: flex; align-items: flex-start; gap: 7px; padding: 5px 0; border-bottom: 1px solid var(--divider); }
+  .hist:last-child { border-bottom: none; }
+  .hist .bullet { width: 6px; height: 6px; border-radius: 50%; margin-top: 5px; flex: 0 0 6px; }
+  .hist .body { flex: 1; min-width: 0; }
+  .hist .body b { display: block; font-size: 11px; font-weight: 500; }
+  .hist .body span { display: block; font-size: 10px; color: var(--secondary); }
+  .hist time { font-size: 10px; color: var(--secondary); white-space: nowrap; }
+
+  .footer { display: flex; align-items: center; padding-top: 10px; border-top: 1px solid var(--divider); }
+  .quit { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--secondary); cursor: pointer; }
+  .quit svg { width: 10px; height: 10px; fill: currentColor; }
+  .footer .spacer { flex: 1; }
+  .footer time { font-size: 10px; color: var(--secondary); }
+
+  .notes { flex: 1; min-width: 260px; padding-top: 26px; }
+  .notes h2 { font-size: 13px; font-weight: 650; margin: 0 0 14px; }
+  .notes ul { margin: 0; padding: 0; list-style: none; }
+  .notes li { display: flex; gap: 10px; margin-bottom: 14px; font-size: 12px; line-height: 1.55; color: var(--secondary); }
+  .notes li b { color: var(--text); font-weight: 600; }
+  .notes li .num {
+    flex: 0 0 20px; height: 20px; border-radius: 6px; background: var(--card);
+    border: 1px solid var(--card-border); display: grid; place-items: center;
+    font-size: 10px; color: var(--accent); font-weight: 650;
+  }
+  .legend { margin-top: 22px; padding: 12px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--card-border); font-size: 11px; color: var(--secondary); line-height: 1.6; }
+  .legend b { color: var(--text); }
+  .tagline { display: inline-block; margin-top: 10px; font-size: 10px; color: var(--tertiary); }
+</style>
+</head>
+<body data-theme="dark">
+<svg style="display:none" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-network" viewBox="0 0 16 16"><path d="M8 1.5a2 2 0 100 4 2 2 0 000-4zM2.5 10.5a2 2 0 100 4 2 2 0 000-4zm11 0a2 2 0 100 4 2 2 0 000-4zM7.1 5.4L3.6 10.6l1.3.9 3.5-5.2zM8.9 5.4l3.5 5.2-1.3.9L7.6 6.3z"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 16 16"><path d="M8 5.3a2.7 2.7 0 100 5.4 2.7 2.7 0 000-5.4zm6.3 3.5l-1.3-.3a5 5 0 00-.5-1.2l.7-1.1-1.4-1.4-1.1.7a5 5 0 00-1.2-.5l-.3-1.3H6.8l-.3 1.3a5 5 0 00-1.2.5l-1.1-.7L2.8 6.2l.7 1.1a5 5 0 00-.5 1.2l-1.3.3v2l1.3.3a5 5 0 00.5 1.2l-.7 1.1 1.4 1.4 1.1-.7a5 5 0 001.2.5l.3 1.3h2.4l.3-1.3a5 5 0 001.2-.5l1.1.7 1.4-1.4-.7-1.1a5 5 0 00.5-1.2l1.3-.3z" transform="translate(0 -0.8) scale(.94)"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M8 2.5a5.5 5.5 0 015.3 4l-1.5.3A4 4 0 008 4a4 4 0 00-3.7 2.5H6l-2.3 2.8L1.2 6.5h1.7A5.5 5.5 0 018 2.5zm0 11a5.5 5.5 0 01-5.3-4l1.5-.3A4 4 0 008 12a4 4 0 003.7-2.5H10l2.3-2.8 2.5 2.8h-1.7A5.5 5.5 0 018 13.5z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><path d="M5 2h7a2 2 0 012 2v8h-2V4H5V2zm-2 3h7a2 2 0 012 2v7a2 2 0 01-2 2H3a2 2 0 01-2-2V7a2 2 0 012-2zm0 2v7h7V7H3z"/></symbol>
+  <symbol id="i-info" viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm.9 10.8H7.1V7h1.8v4.8zM8 5.5a1 1 0 110-2 1 1 0 010 2z"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm3.4 5.4L7.2 10.6a1 1 0 01-1.4 0L4.6 9.4l1.1-1.1 1.2 1.2 3.5-3.5 1.1 1.1z"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm2.8 8.9L9.9 10.8 8 8.9l-1.9 1.9-.9-.9L7.1 8 5.2 6.1l.9-.9L8 7.1l1.9-1.9.9.9L8.9 8l1.9 1.9z"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 16 16"><path d="M8 11.5a1.4 1.4 0 100 2.8 1.4 1.4 0 000-2.8zM4.3 8.4l1.2 1.2a3.6 3.6 0 015 0l1.2-1.2a5.3 5.3 0 00-7.4 0zM1.9 6l1.2 1.2a7 7 0 019.8 0L14.1 6a8.7 8.7 0 00-12.2 0z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zM2.1 8h2.2a10 10 0 013.7-4.6A5.6 5.6 0 002.1 8zm5.9 0c.4-1.6 1.1-2.9 2-3.8.9.9 1.6 2.2 2 3.8H8zm0 1.4h4c-.4 1.6-1.1 2.9-2 3.8-.9-.9-1.6-2.2-2-3.8zm-2.3 3.2A10 10 0 011 9.4h2.2a10 10 0 003.7 4.6 5.6 5.6 0 01-3.6-3.2zm6.6 0A10 10 0 0014.9 9.4h-2.2a10 10 0 01-3.7 4.6 5.6 5.6 0 003.6-3.2z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 16 16"><path d="M7 1h2v7H7V1zm3.8 1.9l1.4 1.4A6 6 0 111 8a6 6 0 013.8-5.6l.7 1.5A4.3 4.3 0 002.7 8a4.3 4.3 0 108.6 0c0-1.4-.7-2.6-1.7-3.4l1.2-.7z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><path d="M8 1a7 7 0 100 14A7 7 0 008 1zm0 1.6a5.4 5.4 0 110 10.8A5.4 5.4 0 018 2.6zm.8 1.6H7.2v4l3 1.8.8-1.3-2.2-1.3V4.2z"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1 8h2.5l1.3-3.5L7.4 12l2-7 1.4 3H15v1.5h-3.4l-.9-2-2 7-2.5-7.4-.8 2.4H1V8z"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 16 16"><path d="M8.6 1H3a2 2 0 00-2 2v5.6a2 2 0 00.6 1.4l5.4 5.4a2 2 0 002.8 0l5.6-5.6a2 2 0 000-2.8L10 1.6A2 2 0 008.6 1zM4.8 5.8a1.3 1.3 0 110-2.6 1.3 1.3 0 010 2.6z"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><path d="M8 1a3.5 3.5 0 00-3.5 3.5V6H4a2 2 0 00-2 2v6a2 2 0 002 2h8a2 2 0 002-2V8a2 2 0 00-2-2h-.5V4.5A3.5 3.5 0 008 1zm0 1.6a1.9 1.9 0 011.9 1.9V6H6.1V4.5A1.9 1.9 0 018 2.6z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 16 16"><path d="M2 5h9L8.5 2.5l1.1-1.1L14 5.8 9.6 10l-1.1-1.1L11 6.4H2V5zm12 6H5l2.5 2.5-1.1 1.1L2 11.2l4.4-4.2 1.1 1.1L5 10.6h9V11z"/></symbol>
+  <symbol id="i-desktop" viewBox="0 0 16 16"><path d="M2 2h12a1 1 0 011 1v8a1 1 0 01-1 1h-4v1.5h2V15H4v-1.5h2V12H2a1 1 0 01-1-1V3a1 1 0 011-1zm0 1v8h12V3H2z"/></symbol>
+  <symbol id="i-mask" viewBox="0 0 16 16"><path d="M2 2h5v5H2V2zm7 0h5v5H9V2zM2 9h5v5H2V9zm7 0h5v5H9V9z"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13.4 10.2A6 6 0 015.8 2.6 6 6 0 108 14a6 6 0 005.4-3.8z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 16 16"><path d="M8 4.6a3.4 3.4 0 100 6.8 3.4 3.4 0 000-6.8zM7.2 1h1.6v2H7.2V1zm0 12h1.6v2H7.2v-2zM1 7.2h2v1.6H1V7.2zm12 0h2v1.6h-2V7.2zM2.7 2.7l1.4 1.4-1.1 1.1-1.4-1.4 1.1-1.1zm10.6 10.6l-1.4-1.4 1.1-1.1 1.4 1.4-1.1 1.1zm0-11.7l1.1 1.1-1.4 1.4-1.1-1.1 1.4-1.4zM3.8 12.2l1.1 1.1-1.4 1.4-1.1-1.1 1.4-1.4z"/></symbol>
+</svg>
+
+<div class="page">
+  <header>
+    <div>
+      <h1>GateSwitch 1.1.3 · 界面预览</h1>
+      <p class="sub">macOS 菜单栏面板预览 · 点右上角按钮切换深浅色，点四个按钮展开面板</p>
+    </div>
+    <div class="controls">
+      <button class="ctl on" id="btn-dark" onclick="setTheme('dark')">深色</button>
+      <button class="ctl" id="btn-light" onclick="setTheme('light')">浅色</button>
+      <button class="ctl" id="btn-state" onclick="toggleState()">切换开关状态</button>
+    </div>
+  </header>
+
+  <div class="stage">
+    <div class="menubar-wrap">
+      <div class="menubar">
+        <span class="dot"></span><span class="dot"></span>
+        <svg><use href="#i-wifi"/></svg>
+        <span class="bars"><i></i><i></i><i></i></span>
+        <svg><use href="#i-network"/></svg>
+      </div>
+      <div class="window">
+        <div class="win-inner">
+          <div class="hdr">
+            <div class="app-icon"><svg><use href="#i-network"/></svg></div>
+            <div class="hdr-txt"><b>网关切换</b><span>菜单栏网关工具 · v1.1.3</span></div>
+            <button class="ibtn" title="刷新"><svg><use href="#i-refresh"/></svg></button>
+            <button class="ibtn" id="themeBtn" title="外观：深色 · 点击切换为浅色" onclick="toggleTheme()"><svg id="themeIcon"><use href="#i-moon"/></svg></button>
+          </div>
+
+          <div class="status-card" id="statusCard">
+            <div class="status-ico"><svg id="stateIcon"><use href="#i-arrow"/></svg></div>
+            <div class="status-body">
+              <b id="stateTitle">已连接软路由</b>
+              <span class="ip" id="stateIP">192.168.9.101</span>
+              <small><svg><use href="#i-check"/></svg><span id="stateSub">网关可达 · 2.7 ms</span></small>
+            </div>
+            <div class="toggle on" id="toggle" onclick="toggleState()"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hd">
+              <svg><use href="#i-info"/></svg><b>连接信息</b><span class="spacer"></span>
+              <span class="copy"><svg><use href="#i-copy"/></svg>复制</span>
+            </div>
+            <div class="rule"></div>
+            <div class="row"><svg><use href="#i-network"/></svg><span class="lbl">当前网关</span><span class="spacer"></span><span class="val" id="infoRouter">192.168.9.101</span></div>
+            <div class="row"><svg><use href="#i-desktop"/></svg><span class="lbl">本机 IP</span><span class="spacer"></span><span class="val">192.168.9.111</span></div>
+            <div class="row"><svg><use href="#i-mask"/></svg><span class="lbl">子网掩码</span><span class="spacer"></span><span class="val">255.255.255.0</span></div>
+            <div class="row"><svg><use href="#i-globe"/></svg><span class="lbl">DNS</span><span class="spacer"></span><span class="val">192.168.9.101</span></div>
+            <div class="row"><svg><use href="#i-wifi"/></svg><span class="lbl">网络名称</span><span class="spacer"></span><span class="val plain">Home-5G</span></div>
+            <div class="row"><svg><use href="#i-gear"/></svg><span class="lbl">网卡</span><span class="spacer"></span><span class="val plain">Wi-Fi</span></div>
+          </div>
+
+          <div class="banner" id="banner">
+            <svg><use href="#i-check"/></svg><span>已切换到软路由</span>
+          </div>
+
+          <div class="tabs">
+            <button class="tab" data-panel="diag" onclick="showPanel('diag')"><svg><use href="#i-pulse"/></svg>诊断</button>
+            <button class="tab" data-panel="hist" onclick="showPanel('hist')"><svg><use href="#i-clock"/></svg>记录</button>
+            <button class="tab" data-panel="set" onclick="showPanel('set')"><svg><use href="#i-gear"/></svg>设置</button>
+            <button class="tab" data-panel="about" onclick="showPanel('about')"><svg><use href="#i-info"/></svg>关于</button>
+          </div>
+
+          <div class="panel" id="panelArea"></div>
+
+          <div class="footer">
+            <span class="quit"><svg><use href="#i-power"/></svg>退出</span>
+            <span class="spacer"></span>
+            <time>更新于 19:27:36</time>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <h2>这一版改了什么</h2>
+      <ul>
+        <li><span class="num">01</span><div><b>状态卡片</b><br>彩色状态图标、网关 IP 大字、切换后自动 ping 的可达性提示，开关和状态收在同一张卡里。</div></li>
+        <li><span class="num">02</span><div><b>连接信息卡</b><br>新增子网掩码、网络名称、网卡；右上角一键复制全部信息，值可直接选中。</div></li>
+        <li><span class="num">03</span><div><b>四个可折叠面板</b><br>诊断 / 记录 / 设置 / 关于，一次展开一个；高度随内容自适应，无空白、无需滚动，设置一次看全。</div></li>
+        <li><span class="num">04</span><div><b>实时校验与状态横幅</b><br>设置里每个 IP 框右侧有合法性标记；进度、成功、错误、权限提示统一为带图标横幅。</div></li>
+        <li><span class="num">05</span><div><b>主题切换与动画</b><br>右上角一键在深色 / 浅色间切换并记住选择；语义色 + 材质背景，状态切换与面板展开都有过渡动画。</div></li>
+        <li><span class="num">06</span><div><b>1.1.3 布局修复</b><br>去掉固定高度与占位间隔，四个面板各有自己的紧凑高度；设置内容不再需要滚动。</div></li>
+      </ul>
+      <div class="legend">
+        <b>新增功能：</b>网络诊断、切换记录、DNS 三模式（跟随 / 自定义 / 保持不变）、网关自定义名称、全局快捷键 ⌥⌘G、一键复制、关于页。<br>
+        <b>底层优化：</b>修复空值状态误判、后台刷新降频并缓存、修复子进程管道死锁、设置自动迁移。<br>
+        <b>1.1.3：</b>面板高度随内容自适应（消除空白、设置无需滚动）、右上角改为主题切换按钮、改用 NSStatusItem + NSPopover 呈现。
+      </div>
+      <span class="tagline">这是设计预览页；真实应用已编译安装到 ~/Applications/GateSwitch.app</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  const panels = {
+    diag: `
+      <div class="group">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
+          <div style="flex:1"><b style="font-size:11px">网络诊断</b><div class="hint">网关 / 外网 / DNS 解析</div></div>
+          <button class="primary-btn">开始检测</button>
+        </div>
+        <div class="diag-row"><svg class="ok"><use href="#i-check"/></svg><span class="t">网关</span><span class="g">192.168.9.101</span><span class="spacer"></span><span class="d">2.679 ms</span></div>
+        <div class="diag-row"><svg class="ok"><use href="#i-check"/></svg><span class="t">外网</span><span class="g">223.5.5.5</span><span class="spacer"></span><span class="d">14.203 ms</span></div>
+        <div class="diag-row"><svg class="ok"><use href="#i-check"/></svg><span class="t">DNS 解析</span><span class="g">example.com</span><span class="spacer"></span><span class="d">172.66.147.243</span></div>
+      </div>`,
+    hist: `
+      <div class="group">
+        <div style="display:flex;align-items:center;margin-bottom:6px"><b style="font-size:11px;flex:1">最近记录</b><span style="font-size:10px;color:var(--accent);cursor:pointer">清空</span></div>
+        <div class="hist"><span class="bullet" style="background:var(--blue)"></span><div class="body"><b>切换到软路由</b><span>192.168.9.101</span></div><time>19:27:36</time></div>
+        <div class="hist"><span class="bullet" style="background:var(--teal)"></span><div class="body"><b>切回主路由</b><span>192.168.9.1</span></div><time>18:52:04</time></div>
+        <div class="hist"><span class="bullet" style="background:var(--orange)"></span><div class="body"><b>已恢复自动获取</b><span>离开家庭网络</span></div><time>18:20:11</time></div>
+        <div class="hist"><span class="bullet" style="background:var(--blue)"></span><div class="body"><b>切换到软路由</b><span>192.168.9.101</span></div><time>17:44:58</time></div>
+      </div>`,
+    set: `
+      <div class="group">
+        <div class="group-hd"><svg><use href="#i-network"/></svg><b>网络接口</b></div>
+        <div class="field"><label>网卡</label><input class="input" value="Wi-Fi" readonly></div>
+      </div>
+      <div class="group">
+        <div class="group-hd"><svg><use href="#i-arrow"/></svg><b>网关地址</b></div>
+        <div class="field"><label>打开时 · 软路由</label><input class="input" value="192.168.9.101" readonly><svg class="valid"><use href="#i-check"/></svg></div>
+        <div class="field"><label>关闭时 · 主路由</label><input class="input" value="192.168.9.1" readonly><svg class="valid"><use href="#i-check"/></svg></div>
+        <p class="hint">两个地址都必须是合法 IPv4，才能切换。</p>
+      </div>
+      <div class="group">
+        <div class="group-hd"><svg><use href="#i-tag"/></svg><b>显示名称</b></div>
+        <div class="field"><label>打开时</label><input class="input" value="软路由" readonly></div>
+        <div class="field"><label>关闭时</label><input class="input" value="主路由" readonly></div>
+      </div>
+      <div class="group">
+        <div class="group-hd"><svg><use href="#i-globe"/></svg><b>DNS</b></div>
+        <div class="field"><label>模式</label><input class="input" value="跟随网关" readonly></div>
+        <p class="hint">切换时把 DNS 设为当前网关；离开家庭网络时恢复为自动获取。</p>
+      </div>
+      <div class="group">
+        <div class="group-hd"><svg><use href="#i-gear"/></svg><b>通用</b></div>
+        <div class="switchline"><span class="mini"></span>开机自动启动</div>
+        <div class="switchline"><span class="mini off"></span>全局快捷键 ⌥⌘G</div>
+        <p class="hint">不打开面板也能直接切换网关。</p>
+      </div>`,
+    about: `
+      <div class="group">
+        <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px">
+          <svg style="width:20px;height:20px;fill:var(--accent)"><use href="#i-network"/></svg>
+          <div><b style="font-size:11px">网关切换 GateSwitch</b><div class="hint">版本 1.1.3 (7) · macOS 13+</div></div>
+        </div>
+        <div style="height:1px;background:var(--divider);margin-bottom:8px"></div>
+        <div class="diag-row" style="border:none;padding:3px 0"><span class="t" style="color:var(--secondary)">权限组件</span><span class="spacer"></span><span style="font-size:11px;color:var(--green)">已就绪</span></div>
+        <div class="diag-row" style="border:none;padding:3px 0"><span class="t" style="color:var(--secondary)">开机自启</span><span class="spacer"></span><span style="font-size:11px;color:var(--secondary)">已开启</span></div>
+        <div class="diag-row" style="border:none;padding:3px 0"><span class="t" style="color:var(--secondary)">全局快捷键</span><span class="spacer"></span><span style="font-size:11px;color:var(--secondary)">未启用</span></div>
+        <p class="hint" style="margin-top:8px">只修改本机网关与 DNS，不联网、不上传任何数据。</p>
+        <p class="hint" style="color:var(--accent);margin-top:6px">在 GitHub 上查看</p>
+      </div>`
+  };
+
+  let current = null;
+  let isOn = true;
+
+  function showPanel(name) {
+    if (current === name) {
+      current = null;
+      document.getElementById('panelArea').innerHTML = '';
+    } else {
+      current = name;
+      document.getElementById('panelArea').innerHTML = panels[name];
+    }
+    document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.panel === current));
+  }
+
+  function setTheme(mode) {
+    document.body.dataset.theme = mode;
+    document.getElementById('btn-dark').classList.toggle('on', mode === 'dark');
+    document.getElementById('btn-light').classList.toggle('on', mode === 'light');
+    const icon = document.getElementById('themeIcon');
+    if (icon) icon.innerHTML = mode === 'dark' ? '<use href="#i-moon"/>' : '<use href="#i-sun"/>';
+    const btn = document.getElementById('themeBtn');
+    if (btn) btn.title = mode === 'dark' ? '外观：深色 · 点击切换为浅色' : '外观：浅色 · 点击切换为深色';
+  }
+
+  function toggleTheme() {
+    setTheme(document.body.dataset.theme === 'dark' ? 'light' : 'dark');
+  }
+
+  function toggleState() {
+    isOn = !isOn;
+    const card = document.getElementById('statusCard');
+    const t = document.getElementById('toggle');
+    card.style.setProperty('--stateColor', isOn ? 'var(--blue)' : 'var(--teal)');
+    t.classList.toggle('on', isOn);
+    t.classList.toggle('off', !isOn);
+    document.getElementById('stateTitle').textContent = isOn ? '已连接软路由' : '已直连主路由';
+    document.getElementById('stateIP').textContent = isOn ? '192.168.9.101' : '192.168.9.1';
+    document.getElementById('infoRouter').textContent = isOn ? '192.168.9.101' : '192.168.9.1';
+    document.getElementById('stateSub').textContent = isOn ? '网关可达 · 2.7 ms' : '网关可达 · 1.2 ms';
+    document.getElementById('stateIcon').innerHTML = isOn ? '<use href="#i-arrow"/>' : '<use href="#i-network"/>';
+    document.getElementById('banner').style.setProperty('--bannerColor', isOn ? 'var(--green)' : 'var(--blue)');
+    document.getElementById('banner').innerHTML = '<svg><use href="#i-check"/></svg><span>' + (isOn ? '已切换到软路由' : '已切回主路由') + '</span>';
+  }
+
+  setTheme('dark');
+  showPanel('diag');
+</script>
+</body>
+</html>
