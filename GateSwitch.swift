@@ -4,6 +4,7 @@ import Foundation
 import Network
 import Carbon
 import Combine
+import UniformTypeIdentifiers
 
 // MARK: - App entry
 
@@ -42,24 +43,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.behavior = .transient
         popover.animates = true
         popover.appearance = currentAppearance
-        // The SwiftUI content reports its own natural height and the popover
-        // simply follows it. No fixed height, no spacer: every panel is as
-        // tall as its own content, so there is no dead space and no scrolling.
-        popover.contentSize = NSSize(width: 336, height: 420)
-        let root = RootView()
-            .environmentObject(model)
-            .frame(width: 336)
-            .onPreferenceChange(ContentHeightKey.self) { [weak self] height in
-                self?.resizePopover(to: height)
-            }
-        popover.contentViewController = NSHostingController(rootView: root)
+        // Keep the shell stable; switching pages only replaces the scrollable body.
+        let host = NSHostingController(rootView: RootView().environmentObject(model))
+        host.sizingOptions = []
+        popover.contentViewController = host
 
-        model.$isOn
-            .receive(on: DispatchQueue.main)
+        model.objectWillChange
+            .debounce(for: .milliseconds(40), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self else { return }
-                self.statusItem.button?.image = GatewayMenuIcon.image(isOn: self.model.isOn)
-                self.statusItem.button?.toolTip = self.tooltip
+                guard let self, let button = self.statusItem.button else { return }
+                let title = self.model.menuTitle
+                button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+                button.image = GatewayMenuIcon.image(isOn: self.model.isOn)
+                button.title = title
+                button.toolTip = self.tooltip
             }
             .store(in: &cancellables)
 
@@ -80,18 +77,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover?.appearance = appearance
     }
 
-    private func resizePopover(to height: CGFloat) {
-        guard height > 100 else { return }
-        // Keep the panel inside the screen below the menu bar.
-        let screen = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame.height ?? 900
-        let ceiling = max(screen - 44, 320)
-        let target = min(max(height, 200), ceiling)
-        guard abs(popover.contentSize.height - target) > 0.5 else { return }
-        popover.contentSize = NSSize(width: 336, height: target)
-    }
-
     private var tooltip: String {
-        model.isOn ? "网关：\(model.onName)" : "网关：\(model.offName)"
+        model.statusText
     }
 
     @objc private func statusItemClicked(_ sender: Any?) {
@@ -112,6 +99,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPopover() {
         guard let button = statusItem.button else { return }
+        let available = (button.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 820
+        popover.contentSize = NSSize(width: 364, height: min(476, floor(available * 0.60)))
+        model.refresh(silent: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -142,6 +132,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 // MARK: - Small value types
+
+enum SettingsPage: String, CaseIterable {
+    case gateways = "网关", profiles = "方案", dns = "DNS 与恢复", general = "通用"
+}
 
 enum Panel: String, CaseIterable, Identifiable {
     case settings, diagnostics, history, about
@@ -328,7 +322,7 @@ final class GatewayModel: ObservableObject {
     @Published var offLabel: String
     @Published var dnsMode: String
     @Published var customDNS: String
-    @Published var launchAtLogin: Bool
+    @Published var launchAtLogin = false
     @Published var hotKeyEnabled: Bool
     @Published var themeIsDark: Bool
     @Published var helperReady = false
@@ -336,11 +330,34 @@ final class GatewayModel: ObservableObject {
     @Published var statusMessage: String?
     @Published var errorMessage: String?
     @Published var activePanel: Panel?
+    @Published var settingsPage: SettingsPage = .gateways
     @Published var services: [String] = []
     @Published var history: [HistoryEntry] = []
     @Published var diagnostics: [DiagnosticResult] = []
     @Published var diagnosing = false
     @Published var gatewayReachability: String?
+    @Published var profiles: [NetworkProfile] = []
+    @Published var selectedID = UUID()
+    @Published var profileName = "家里"
+    @Published var failoverEnabled = false
+    @Published var menuMode = "icon"
+    @Published var readings: [String: String] = [:]
+    @Published var missedChecks = 0
+    private var monitor = FailoverMonitor()
+    @Published private(set) var managesManual = true
+    private var lastProbe = Date.distantPast
+
+    var menuTitle: String {
+        switch menuMode {
+        case "name":
+            if currentRouter.isEmpty { return "—" }
+            if currentRouter == onGateway { return String(onName.prefix(12)) }
+            if currentRouter == offGateway { return String(offName.prefix(12)) }
+            return "其他网关"
+        case "latency": return readings[currentRouter] ?? "—"
+        default: return ""
+        }
+    }
     @Published var lastUpdated = Date()
 
     private var refreshTimer: Timer?
@@ -350,9 +367,11 @@ final class GatewayModel: ObservableObject {
     // write the old gateway back over the knob while it is sliding.
     private var epoch = 0
     private var refreshInFlight = false
-    private var applyInFlight = false
+    @Published private var applyInFlight = false
+    var changingNetwork: Bool { applyInFlight || dhcpRestoreInFlight }
+    private var manualRefreshPending = false
     private var applyToken = 0
-    private var dhcpRestoreInFlight = false
+    @Published private var dhcpRestoreInFlight = false
     private var diagnosticsToken = 0
     private var reachabilityToken = 0
     // A refresh loop must not keep asking for the admin password. At most one
@@ -362,7 +381,7 @@ final class GatewayModel: ObservableObject {
     private var offlineDHCPRestoreSettled = false
     // Remembered only after a successful manual switch, never as an empty value.
     private var homeSSID = ""
-    private var lastInterfaceService = ""
+    private var lastManual: InterfaceSnapshot?
 
     // Static caches: the service list and helper probe almost never change, but
     // they used to fork a process on every 3-second refresh.
@@ -402,22 +421,34 @@ final class GatewayModel: ObservableObject {
             dnsMode = (d.object(forKey: "syncDNS") == nil || d.bool(forKey: "syncDNS")) ? "follow" : "keep"
         }
         homeSSID = d.string(forKey: Self.homeSSIDKey) ?? ""
+        if homeSSID.lowercased() == "<redacted>" { homeSSID = "" }
         hotKeyEnabled = d.bool(forKey: Self.hotKeyEnabledKey)
         // Dark is the default so an upgrade keeps the look it shipped with.
         themeIsDark = d.object(forKey: Self.themeIsDarkKey) == nil
             ? true : d.bool(forKey: Self.themeIsDarkKey)
         history = Self.loadHistory()
+        menuMode = d.string(forKey: "menuMode") ?? "icon"
+        managesManual = d.object(forKey: "managesManual") == nil
+            ? (!onGateway.isEmpty && !offGateway.isEmpty) : d.bool(forKey: "managesManual")
+        if let data = d.data(forKey: "profiles.v1"),
+           let saved = try? JSONDecoder().decode([NetworkProfile].self, from: data), !saved.isEmpty {
+            profiles = saved
+            loadProfile(saved.first { $0.id.uuidString == d.string(forKey: "selectedProfile") } ?? saved[0])
+        } else {
+            profiles = [activeProfile]
+            saveProfiles()
+        }
         Self.migrateLaunchAgentIfNeeded()
         launchAtLogin = FileManager.default.fileExists(atPath: Self.launchAgentURL.path)
-        let initialSnapshot = Self.readSnapshot(service: service, full: true)
-        publish(initialSnapshot, silent: true, updateSwitch: true)
-        restoreDHCPIfNeeded(snapshot: initialSnapshot)
+        services = [service]
+        refresh(silent: true)
         // Slower polling + path-monitor driven refreshes: the old 3s timer
         // spawned 6-8 processes per tick for information that rarely changes.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             self?.refresh(silent: true)
         }
         if let timer = refreshTimer {
+            timer.tolerance = 1
             RunLoop.main.add(timer, forMode: .common)
         }
         pathMonitor.pathUpdateHandler = { [weak self] path in
@@ -434,8 +465,7 @@ final class GatewayModel: ObservableObject {
         }
         pathMonitor.start(queue: Self.workQueue)
         if hotKeyEnabled { setHotKeyEnabled(true) }
-        // Show the reachability line on first open, like the design preview.
-        checkGatewayReachability()
+
     }
 
     deinit {
@@ -444,8 +474,95 @@ final class GatewayModel: ObservableObject {
         toastTimer?.invalidate()
     }
 
+    private var activeProfile: NetworkProfile {
+        NetworkProfile(id: selectedID, name: profileName, service: service, onGateway: onGateway,
+                       offGateway: offGateway, onLabel: onLabel, offLabel: offLabel, dnsMode: dnsMode,
+                       customDNS: customDNS, homeSSID: homeSSID, failover: failoverEnabled)
+    }
+
+    private func loadProfile(_ item: NetworkProfile) {
+        selectedID = item.id
+        profileName = item.name
+        service = item.service
+        onGateway = item.onGateway
+        offGateway = item.offGateway
+        onLabel = item.onLabel
+        offLabel = item.offLabel
+        dnsMode = item.dnsMode
+        customDNS = item.customDNS
+        homeSSID = item.homeSSID
+        failoverEnabled = item.failover
+    }
+
+    private func saveProfiles() {
+        let defaults = UserDefaults.standard
+        if let data = try? JSONEncoder().encode(profiles) {
+            defaults.set(data, forKey: "profiles.v1")
+            defaults.set(selectedID.uuidString, forKey: "selectedProfile")
+        }
+    }
+
+    func chooseProfile(_ id: UUID) {
+        guard !changingNetwork, id != selectedID, let item = profiles.first(where: { $0.id == id }) else { return }
+        persist()
+        loadProfile(item)
+        if !services.contains(service) { services.append(service) }
+        serviceChanged()
+    }
+
+    func createProfile() {
+        guard !changingNetwork, profiles.count < 32 else { return }
+        var number = profiles.count + 1
+        while profiles.contains(where: { $0.name == "方案 \(number)" }) { number += 1 }
+        let item = NetworkProfile(name: "方案 \(number)", service: service)
+        profiles.append(item)
+        chooseProfile(item.id)
+    }
+
+    func deleteProfile() {
+        guard !changingNetwork, let next = profiles.first(where: { $0.id != selectedID }) else { return }
+        let previous = selectedID
+        chooseProfile(next.id)
+        profiles.removeAll { $0.id == previous }
+        saveProfiles()
+    }
+
+    func transferProfiles(importing: Bool) {
+        guard !changingNetwork else { return }
+        let panel: NSSavePanel = importing ? NSOpenPanel() : NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        if !importing { panel.nameFieldStringValue = "GateSwitch.json" }
+        panel.message = importing ? "新增方案，不覆盖现有配置。导入的自动回退默认关闭。" : "导出所有网络方案，包含网关、DNS 和记住的 Wi-Fi 名称。请妥善保管。"
+        guard panel.runModal() == .OK, let url = panel.url, !changingNetwork else { return }
+        do {
+            persist()
+            if importing {
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                let data = try file.read(upToCount: 262145) ?? Data()
+                let items = try ProfileArchive.imported(data, into: profiles)
+                profiles.append(contentsOf: items)
+                saveProfiles()
+                statusMessage = "已新增 \(items.count) 个方案，当前网络未更改"
+            } else {
+                try ProfileArchive(profiles: profiles).export().write(to: url, options: .atomic)
+                statusMessage = "已导出 \(profiles.count) 个方案"
+            }
+            errorMessage = nil
+        } catch {
+            statusMessage = nil
+            errorMessage = error.localizedDescription
+        }
+    }
+
     func persist() {
         let d = UserDefaults.standard
+        if let index = profiles.firstIndex(where: { $0.id == selectedID }), profiles[index] != activeProfile {
+            profiles[index] = activeProfile
+        }
+        saveProfiles()
+        d.set(menuMode, forKey: "menuMode")
+        d.set(managesManual, forKey: "managesManual")
         d.set(service, forKey: "service")
         d.set(onGateway, forKey: "onGateway")
         d.set(offGateway, forKey: "offGateway")
@@ -457,32 +574,59 @@ final class GatewayModel: ObservableObject {
         d.set(themeIsDark, forKey: Self.themeIsDarkKey)
         // Keep the legacy key in sync so downgrading to 1.0.x loses nothing.
         d.set(dnsMode != "keep", forKey: "syncDNS")
-        if !homeSSID.isEmpty {
-            d.set(homeSSID, forKey: Self.homeSSIDKey)
-        }
+        d.set(homeSSID, forKey: Self.homeSSIDKey)
     }
 
     func refresh(silent: Bool = false) {
         // The timer runs in .common, including while the switch is tracking.
         // networksetup / sudo must stay off the main thread or the knob freezes.
-        if applyInFlight || refreshInFlight || dhcpRestoreInFlight { return }
+        guard !changingNetwork else { return }
+        if refreshInFlight {
+            if !silent { manualRefreshPending = true }
+            return
+        }
         refreshInFlight = true
         let started = epoch
         let serviceName = service
         Self.workQueue.async { [weak self] in
-            let snapshot = Self.readSnapshot(service: serviceName)
+            let snapshot = Self.readSnapshot(service: serviceName, full: !silent)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.refreshInFlight = false
+                if self.manualRefreshPending || self.service != serviceName {
+                    self.manualRefreshPending = false
+                    self.refresh()
+                    return
+                }
                 guard !self.applyInFlight, !self.dhcpRestoreInFlight,
                       self.epoch == started, self.service == serviceName else { return }
-                self.publish(snapshot, silent: silent, updateSwitch: true)
+                let changed = self.currentRouter != snapshot.router || self.currentIP != snapshot.ip || self.currentSSID != snapshot.ssid
+                self.publish(snapshot, silent: silent)
+                if changed || !silent || Date().timeIntervalSince(self.lastProbe) >= 10 { self.checkGatewayReachability() }
                 self.restoreDHCPIfNeeded(snapshot: snapshot)
             }
         }
     }
 
+    func serviceChanged() {
+        epoch += 1
+        managesManual = false
+        persist()
+        lastManual = nil
+        statusMessage = nil
+        errorMessage = nil
+        clearMeasurements()
+        currentIP = ""
+        currentRouter = ""
+        currentMask = ""
+        currentDNS = ""
+        currentSSID = ""
+        isOn = false
+        refresh()
+    }
+
     private func restoreDHCPIfNeeded(snapshot: InterfaceSnapshot) {
+        guard managesManual, Self.isIPv4(onGateway), Self.isIPv4(offGateway), onGateway != offGateway else { return }
         if snapshot.helperReady {
             dhcpInstallAttempted = false
         }
@@ -491,18 +635,19 @@ final class GatewayModel: ObservableObject {
         let mask: String
         let ssid: String
         if snapshot.hasInterface {
+            guard snapshot.manual else { return }
             router = snapshot.router
             ip = snapshot.ip
             mask = snapshot.mask
             ssid = snapshot.ssid
-        } else if !networkPathSatisfied,
+        } else if !networkPathSatisfied, snapshot.manual,
                   snapshot.service == service,
-                  lastInterfaceService == snapshot.service {
+                  let lastManual, lastManual.service == snapshot.service {
             // Disconnected after leaving home: keep the last known config long
             // enough to clear a leftover manual gateway.
-            router = currentRouter
-            ip = currentIP
-            mask = currentMask
+            router = lastManual.router
+            ip = lastManual.ip
+            mask = lastManual.mask
             ssid = ""
         } else {
             return
@@ -523,8 +668,7 @@ final class GatewayModel: ObservableObject {
         } else {
             home = false
         }
-        // A home gateway can only be left behind by setmanual. Match it before
-        // touching DHCP, so a normal external DHCP router is left alone.
+        // Match both the manual configuration mode and a known gateway.
         guard !home, Self.isHomeGateway(router, onGateway: onGateway, offGateway: offGateway) else { return }
         if !networkPathSatisfied {
             // One offline attempt per disconnected episode; user actions can
@@ -542,8 +686,13 @@ final class GatewayModel: ObservableObject {
         startDHCPRestore(service: service, resetDNS: dnsMode != "keep", allowInstall: allowInstall)
     }
 
-    private func startDHCPRestore(service: String, resetDNS: Bool, allowInstall: Bool) {
+    func restoreManually() {
+        startDHCPRestore(service: service, resetDNS: true, allowInstall: true, requested: true)
+    }
+
+    private func startDHCPRestore(service: String, resetDNS: Bool, allowInstall: Bool, requested: Bool = false) {
         guard !applyInFlight, !dhcpRestoreInFlight else { return }
+        clearMeasurements()
         dhcpRestoreInFlight = true
         epoch += 1
         let serviceName = service
@@ -554,15 +703,19 @@ final class GatewayModel: ObservableObject {
                 self.dhcpRestoreInFlight = false
                 guard !self.applyInFlight else { return }
                 self.epoch += 1
-                self.publish(outcome.snapshot, silent: true, updateSwitch: true)
+                self.publish(outcome.snapshot, silent: true)
                 switch outcome.result {
                 case .success:
-                    if !outcome.snapshot.hasInterface {
+                    self.managesManual = false
+                    self.persist()
+                    if requested {
+                        self.statusMessage = "已请求自动获取 IP 和 DNS"
+                    } else if !outcome.snapshot.hasInterface {
                         // Offline after restore: forget cached manual state
                         // so the next refresh does not restore again. Keep
                         // live interface values that publish() just wrote.
-                        self.lastInterfaceService = ""
-                        self.statusMessage = "已离开家里的网络，已恢复自动获取"
+                        self.lastManual = nil
+                        self.statusMessage = "已离开方案网络，已恢复自动获取"
                     } else if !Self.isHomeNetwork(
                         ssid: outcome.snapshot.ssid,
                         ip: outcome.snapshot.ip,
@@ -571,18 +724,18 @@ final class GatewayModel: ObservableObject {
                         offGateway: self.offGateway,
                         homeSSID: self.homeSSID
                     ) {
-                        self.statusMessage = "已离开家里的网络，已恢复自动获取"
+                        self.statusMessage = "已离开方案网络，已恢复自动获取"
                     } else {
                         // False alarm: still on the home network.
                         self.statusMessage = nil
                     }
                     self.errorMessage = nil
                     self.gatewayReachability = nil
-                    self.record(kind: "restore", title: "已恢复自动获取", detail: "离开家庭网络")
+                    self.record(kind: "restore", title: "已恢复自动获取", detail: requested ? "手动恢复 IP 与 DNS" : "离开当前方案网络")
                 case .failure(let error):
                     if !self.networkPathSatisfied {
                         // Do not keep retrying against a stale offline state.
-                        self.lastInterfaceService = ""
+                        self.lastManual = nil
                     }
                     self.statusMessage = nil
                     if self.errorMessage != error.localizedDescription {
@@ -615,14 +768,22 @@ final class GatewayModel: ObservableObject {
         apply(router: on ? onGateway : offGateway)
     }
 
-    func apply(router: String) {
+    func apply(router: String, automatic: Bool = false) {
         persist()
         guard Self.isIPv4(router), Self.isIPv4(onGateway), Self.isIPv4(offGateway) else {
+            settingsPage = .gateways
             errorMessage = "请先在设置里填好两个合法的网关地址"
             activePanel = .settings
             return
         }
+        guard onGateway != offGateway else {
+            settingsPage = .gateways
+            errorMessage = "两个网关地址不能相同"
+            activePanel = .settings
+            return
+        }
         guard let dns = resolvedDNSValue(router: router) else {
+            settingsPage = .dns
             errorMessage = "自定义 DNS 不是合法的 IPv4 地址，请在设置里修改"
             activePanel = .settings
             return
@@ -633,12 +794,13 @@ final class GatewayModel: ObservableObject {
             return
         }
 
-        let previousOn = isOn
         // Move the knob now, before any process waits. busy / status stay put
         // until the slide finishes: a progress row resizes the popover and
         // cuts the animation off.
         isOn = (router == onGateway)
-        gatewayReachability = nil
+        let priorMonitor = monitor
+        clearMeasurements()
+        if automatic { monitor = priorMonitor }
         epoch += 1
         applyInFlight = true
         applyToken += 1
@@ -649,6 +811,8 @@ final class GatewayModel: ObservableObject {
         let currentOnGateway = onGateway
         let currentOffGateway = offGateway
         let requestedAt = Date()
+        let expectedIP = automatic ? currentIP : nil
+        let allowRecovery = managesManual
 
         Self.workQueue.async { [weak self] in
             let outcome = Self.performNetworkChange(
@@ -658,13 +822,15 @@ final class GatewayModel: ObservableObject {
                 resetDNS: resetDNS,
                 homeSSID: rememberedSSID,
                 onGateway: currentOnGateway,
-                offGateway: currentOffGateway
+                offGateway: currentOffGateway,
+                expectedIP: expectedIP,
+                allowRecovery: allowRecovery
             )
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 let remaining = Self.switchAnimationDuration - Date().timeIntervalSince(requestedAt)
                 DispatchQueue.main.asyncAfter(deadline: .now() + max(0.0, remaining)) { [weak self] in
-                    self?.finishApply(outcome, router: router, previousOn: previousOn, token: token)
+                    self?.finishApply(outcome, router: router, token: token, automatic: automatic)
                 }
             }
         }
@@ -679,53 +845,44 @@ final class GatewayModel: ObservableObject {
         }
     }
 
-    private func finishApply(_ outcome: NetworkOutcome, router: String, previousOn: Bool, token: Int) {
+    private func finishApply(_ outcome: NetworkOutcome, router: String, token: Int, automatic: Bool) {
         guard applyToken == token else { return }
         let snapshot = outcome.snapshot
         epoch += 1
         applyInFlight = false
         busy = false
+        publish(snapshot, silent: true)
         switch outcome.result {
         case .success:
-            publish(snapshot, silent: true, updateSwitch: false)
-            if snapshot.hasInterface {
-                let resolvedOn = snapshot.router == onGateway
-                if isOn != resolvedOn {
-                    isOn = resolvedOn
-                }
-            }
-            if !snapshot.ssid.isEmpty {
-                homeSSID = snapshot.ssid
-            }
-            if snapshot.hasInterface, snapshot.router != router {
-                let message = "命令已执行，但当前网关还是 \(snapshot.router.isEmpty ? "空的" : snapshot.router)"
+            if !snapshot.hasInterface || snapshot.router != router {
+                let message = snapshot.router.isEmpty ? "无法确认切换结果，请刷新网络信息" : "当前网关仍为 \(snapshot.router)，与目标不一致"
                 errorMessage = message
                 statusMessage = nil
                 record(kind: "error", title: "切换结果不一致", detail: message)
             } else {
-                statusMessage = isOn ? "已切换到\(onName)" : "已切回\(offName)"
+                if !snapshot.ssid.isEmpty {
+                    homeSSID = snapshot.ssid
+                }
+                managesManual = true
+                persist()
+                statusMessage = automatic ? "已自动回退到\(offName)" : isOn ? "已切换到\(onName)" : "已切回\(offName)"
                 errorMessage = nil
                 record(kind: isOn ? "on" : "off",
-                       title: isOn ? "切换到\(onName)" : "切回\(offName)",
+                       title: automatic ? "自动回退到\(offName)" : isOn ? "切换到\(onName)" : "切回\(offName)",
                        detail: router)
                 checkGatewayReachability()
             }
         case .failure(let error):
-            publish(snapshot, silent: true, updateSwitch: false)
-            if outcome.rejectedNotHome, snapshot.hasInterface {
-                // Snap back to the gateway that is really in use now.
-                isOn = snapshot.router == onGateway
-            } else if isOn != previousOn {
-                isOn = previousOn
-            }
             if outcome.rejectedNotHome, !snapshot.helperReady, outcome.attemptedInstall {
                 dhcpInstallAttempted = true
             }
             if outcome.restoredDHCP {
-                statusMessage = "当前不在家里的网络，不能切换网关，已恢复自动获取"
+                statusMessage = "当前网络与方案不匹配，已恢复自动获取"
+                managesManual = false
+                persist()
                 errorMessage = nil
                 gatewayReachability = nil
-                record(kind: "restore", title: "已恢复自动获取", detail: "不在家庭网络，拒绝切换")
+                record(kind: "restore", title: "已恢复自动获取", detail: "与方案网络不匹配，拒绝切换")
             } else {
                 statusMessage = nil
                 errorMessage = error.localizedDescription
@@ -734,27 +891,37 @@ final class GatewayModel: ObservableObject {
         }
     }
 
-    private func publish(_ snapshot: InterfaceSnapshot, silent: Bool, updateSwitch: Bool) {
-        services = snapshot.services
-        if snapshot.hasInterface {
-            lastInterfaceService = snapshot.service
-            currentIP = snapshot.ip
-            currentMask = snapshot.mask
-            currentRouter = snapshot.router
-            currentDNS = snapshot.dns
-            currentSSID = snapshot.ssid
-            if updateSwitch {
-                isOn = snapshot.router == onGateway
-            }
-            if !silent {
-                errorMessage = nil
-            }
+    func gatewayEdited() {
+        clearMeasurements()
+        isOn = !currentRouter.isEmpty && currentRouter == onGateway
+        statusMessage = nil
+        errorMessage = nil
+        persist()
+    }
+
+    private func publish(_ snapshot: InterfaceSnapshot, silent: Bool) {
+        if services != snapshot.services { services = snapshot.services }
+        if currentIP != snapshot.ip || currentRouter != snapshot.router || currentSSID != snapshot.ssid || currentMask != snapshot.mask || currentDNS != snapshot.dns {
+            clearMeasurements()
+            statusMessage = nil
         }
-        helperReady = snapshot.helperReady
+        if !snapshot.manual { lastManual = nil }
+        else if snapshot.hasInterface { lastManual = snapshot }
+        if currentIP != snapshot.ip { currentIP = snapshot.ip }
+        if currentMask != snapshot.mask { currentMask = snapshot.mask }
+        if currentRouter != snapshot.router { currentRouter = snapshot.router }
+        if currentDNS != snapshot.dns { currentDNS = snapshot.dns }
+        if currentSSID != snapshot.ssid { currentSSID = snapshot.ssid }
+        let connected = !snapshot.router.isEmpty && snapshot.router == onGateway
+        if isOn != connected { isOn = connected }
+        if !silent {
+            errorMessage = snapshot.hasInterface ? nil : "未读取到 \(snapshot.service) 的 IPv4 地址，请检查连接"
+        }
+        if helperReady != snapshot.helperReady { helperReady = snapshot.helperReady }
         if snapshot.helperReady {
             dhcpInstallAttempted = false
         }
-        launchAtLogin = snapshot.launchAtLogin
+        if launchAtLogin != snapshot.launchAtLogin { launchAtLogin = snapshot.launchAtLogin }
         lastUpdated = Date()
     }
 
@@ -770,10 +937,6 @@ final class GatewayModel: ObservableObject {
         default:
             return router
         }
-    }
-
-    func togglePanel(_ panel: Panel) {
-        activePanel = activePanel == panel ? nil : panel
     }
 
     func toggleTheme() {
@@ -849,19 +1012,39 @@ final class GatewayModel: ObservableObject {
         RunLoop.main.add(timer, forMode: .common)
     }
 
+    func updateFailover(_ enabled: Bool) {
+        failoverEnabled = enabled
+        monitor = FailoverMonitor()
+        missedChecks = 0
+        persist()
+        refresh()
+    }
+
+    private func clearMeasurements() {
+        readings = [:]
+        missedChecks = 0
+        monitor = FailoverMonitor()
+        lastProbe = .distantPast
+        diagnosticsToken += 1
+        reachabilityToken += 1
+        diagnosing = false
+        diagnostics = []
+        gatewayReachability = nil
+    }
+
     func runDiagnostics() {
-        guard !diagnosing else { return }
+        guard !diagnosing, !changingNetwork else { return }
         diagnosing = true
         diagnostics = []
         diagnosticsToken += 1
         let token = diagnosticsToken
-        let gateway = currentRouter.isEmpty ? (isOn ? onGateway : offGateway) : currentRouter
+        let gateway = currentRouter
         let checks: [(String, String, String)] = [
             ("网关", gateway, "ping"),
             ("外网", "223.5.5.5", "ping"),
             ("DNS 解析", "example.com", "dns")
         ]
-        Self.workQueue.async { [weak self] in
+        Self.ioQueue.async { [weak self] in
             for (title, target, kind) in checks {
                 let outcome = Self.diagnose(kind: kind, target: target)
                 DispatchQueue.main.async {
@@ -879,24 +1062,43 @@ final class GatewayModel: ObservableObject {
     }
 
     private func checkGatewayReachability() {
-        let target = currentRouter.isEmpty ? (isOn ? onGateway : offGateway) : currentRouter
-        guard Self.isIPv4(target) else {
-            gatewayReachability = nil
-            return
+        let target = currentRouter
+        let source = currentIP
+        let mask = currentMask
+        let primary = onGateway, backup = offGateway
+        let targets = Set([target, primary, backup]).filter {
+            NetworkPolicy.gatewayError(ip: source, mask: mask, router: $0) == nil
         }
-        gatewayReachability = "正在检测网关…"
+        guard !targets.isEmpty else { return }
+        if readings.isEmpty && targets.contains(target) { gatewayReachability = "正在检测网关…" }
+        lastProbe = Date()
         reachabilityToken += 1
         let token = reachabilityToken
-        // Give ARP / the route table a moment to settle after setmanual.
-        Self.workQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            let outcome = Self.diagnose(kind: "ping", target: target)
+        Self.ioQueue.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            let results = Dictionary(uniqueKeysWithValues: targets.map { ($0, Self.probe($0, from: source)) })
             DispatchQueue.main.async {
-                guard let self, self.reachabilityToken == token else { return }
-                self.gatewayReachability = outcome.ok
-                    ? "网关可达 · \(outcome.detail)"
-                    : "网关暂未响应"
+                guard let self, self.reachabilityToken == token, !self.changingNetwork else { return }
+                self.readings = results.mapValues { $0.detail }
+                if let active = results[target] {
+                    self.gatewayReachability = active.ok ? "网关可达 · \(active.detail)" : "网关\(active.detail)"
+                }
+                let eligible = self.failoverEnabled && self.managesManual && self.helperReady && self.networkPathSatisfied
+                    && self.lastManual?.router == primary && target == primary && primary != backup
+                    && results[primary]?.detail == "无响应" && results[backup] != nil
+                    && Self.isHomeNetwork(ssid: self.currentSSID, ip: source, mask: mask, onGateway: primary,
+                                          offGateway: backup, homeSSID: self.homeSSID)
+                let trigger = self.monitor.observe(primaryOK: results[primary]?.ok == true,
+                    backupOK: results[backup]?.ok == true, eligible: eligible, now: ProcessInfo.processInfo.systemUptime)
+                self.missedChecks = self.monitor.failures
+                if trigger { self.apply(router: backup, automatic: true) }
             }
         }
+    }
+
+    private static func probe(_ target: String, from source: String) -> (ok: Bool, detail: String) {
+        let output = shellWithTimeout("/sbin/ping", ["-n", "-S", source, "-c", "1", "-t", "2", "-W", "1200", target], timeout: 3, includeFailure: true)
+        if let ms = parsePingTime(output) { return (true, "\(ms) ms") }
+        return (false, output.contains("100.0% packet loss") ? "无响应" : "检测失败")
     }
 
     private static func diagnose(kind: String, target: String) -> (ok: Bool, detail: String) {
@@ -929,7 +1131,7 @@ final class GatewayModel: ObservableObject {
     }
 
     private static func shellWithTimeout(
-        _ launchPath: String, _ arguments: [String], timeout: TimeInterval
+        _ launchPath: String, _ arguments: [String], timeout: TimeInterval, includeFailure: Bool = false
     ) -> String {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: launchPath)
@@ -947,11 +1149,11 @@ final class GatewayModel: ObservableObject {
             if task.isRunning { task.terminate() }
         }
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeout, execute: killer)
-        let (outData, errData) = readPipes(out: out, err: err)
+        let (outData, _) = readPipes(out: out, err: err)
         task.waitUntilExit()
         killer.cancel()
-        return (String(data: outData, encoding: .utf8) ?? "")
-            + (String(data: errData, encoding: .utf8) ?? "")
+        guard task.terminationStatus == 0 || includeFailure else { return "" }
+        return String(data: outData, encoding: .utf8) ?? ""
     }
 
     /// Read both pipes concurrently. Reading after waitUntilExit() can deadlock
@@ -1001,6 +1203,7 @@ final class GatewayModel: ObservableObject {
         var helperReady = false
         var launchAtLogin = false
         var hasInterface = false
+        var manual = false
     }
 
     private struct NetworkOutcome {
@@ -1018,7 +1221,7 @@ final class GatewayModel: ObservableObject {
 
     private static func readSnapshot(service: String, full: Bool = false) -> InterfaceSnapshot {
         let info = interfaceInfo(service: service)
-        let ssid = currentSSID(service: service)
+        let ssid = info.ip.isEmpty ? "" : currentSSID(service: service)
         if full || cachedServices.isEmpty {
             cachedServices = listServices()
         }
@@ -1032,20 +1235,21 @@ final class GatewayModel: ObservableObject {
 
     private static func makeSnapshot(
         service: String,
-        info: (ip: String, mask: String, router: String)?,
+        info: ServiceIPv4,
         ssid: String
     ) -> InterfaceSnapshot {
         InterfaceSnapshot(
             service: service,
             services: cachedServices.isEmpty ? listServices() : cachedServices,
-            ip: info?.ip ?? "",
-            mask: info?.mask ?? "",
-            router: info?.router ?? "",
-            dns: dnsServers(service: service),
+            ip: info.ip,
+            mask: info.ip.isEmpty ? "" : info.mask,
+            router: info.router,
+            dns: info.ip.isEmpty ? "" : dnsServers(service: service),
             ssid: ssid,
             helperReady: isHelperReady(),
             launchAtLogin: FileManager.default.fileExists(atPath: launchAgentURL.path),
-            hasInterface: info != nil
+            hasInterface: !info.ip.isEmpty,
+            manual: info.manual
         )
     }
 
@@ -1056,7 +1260,9 @@ final class GatewayModel: ObservableObject {
         resetDNS: Bool,
         homeSSID: String,
         onGateway: String,
-        offGateway: String
+        offGateway: String,
+        expectedIP: String?,
+        allowRecovery: Bool
     ) -> NetworkOutcome {
         let info = interfaceInfo(service: service)
         let ssid = currentSSID(service: service)
@@ -1064,7 +1270,7 @@ final class GatewayModel: ObservableObject {
         // Never call networksetup directly from the app: macOS would ask
         // for the admin password on every toggle. After one helper install,
         // switches go through sudo -n and stay silent.
-        guard let info else {
+        guard !info.ip.isEmpty else {
             return NetworkOutcome(
                 result: .failure(SimpleError("读不到当前 IP，请先确认 \(service) 已连上网")),
                 snapshot: initialSnapshot
@@ -1080,8 +1286,16 @@ final class GatewayModel: ObservableObject {
             offGateway: offGateway,
             homeSSID: homeSSID
         )
+        if let expectedIP {
+            guard home, info.ip == expectedIP, info.router == onGateway, info.manual, router == offGateway,
+                  isHelperReady(), probe(offGateway, from: expectedIP).ok,
+                  probe(onGateway, from: expectedIP).detail == "无响应",
+                  interfaceInfo(service: service) == info, currentSSID(service: service) == ssid else {
+                return NetworkOutcome(result: .failure(SimpleError("网络状态已变化，已取消自动回退")), snapshot: initialSnapshot)
+            }
+        }
         if !home {
-            if isHomeGateway(info.router, onGateway: onGateway, offGateway: offGateway) {
+            if allowRecovery, info.manual, isHomeGateway(info.router, onGateway: onGateway, offGateway: offGateway) {
                 // A manual home gateway survived the network change. Restore
                 // DHCP before refusing the switch, but never call setmanual.
                 let needsInstall = !isHelperReady()
@@ -1089,9 +1303,9 @@ final class GatewayModel: ObservableObject {
                 let message: String
                 switch restore.result {
                 case .success:
-                    message = "当前不在家里的网络，不能切换网关，已恢复自动获取"
+                    message = "当前网络与方案不匹配，已恢复自动获取"
                 case .failure(let error):
-                    message = "当前不在家里的网络，不能切换网关；恢复自动获取失败：\(error.localizedDescription)"
+                    message = "当前网络与方案不匹配；恢复自动获取失败：\(error.localizedDescription)"
                 }
                 return NetworkOutcome(
                     result: .failure(SimpleError(message)),
@@ -1102,31 +1316,30 @@ final class GatewayModel: ObservableObject {
                 )
             }
             return NetworkOutcome(
-                result: .failure(SimpleError("当前不在家里的网络，不能切换网关")),
+                result: .failure(SimpleError("当前网络与方案不匹配，请选择其他方案")),
                 snapshot: initialSnapshot,
                 rejectedNotHome: true
             )
         }
         let ip = info.ip
-        let mask = info.mask.isEmpty ? "255.255.255.0" : info.mask
-        guard isIPv4(ip), isIPv4(mask) else {
+        let mask = info.mask
+        if let reason = NetworkPolicy.gatewayError(ip: ip, mask: mask, router: router) {
             return NetworkOutcome(
-                result: .failure(SimpleError("读不到当前 IP，请先确认 \(service) 已连上网")),
+                result: .failure(SimpleError(reason)),
                 snapshot: initialSnapshot
             )
         }
         let result: Result<Void, Error>
         if isHelperReady() {
             result = runHelper(service: service, ip: ip, mask: mask, router: router, dns: dns)
+        } else if expectedIP != nil {
+            result = .failure(SimpleError("权限组件不可用，已取消自动回退"))
         } else {
             result = installHelperAndApply(
                 service: service, ip: ip, mask: mask, router: router, dns: dns
             )
         }
         let snapshot = readSnapshot(service: service)
-        if isSuccess(result), !snapshot.ssid.isEmpty {
-            rememberHomeSSID(snapshot.ssid)
-        }
         return NetworkOutcome(result: result, snapshot: snapshot)
     }
 
@@ -1261,11 +1474,6 @@ final class GatewayModel: ObservableObject {
         return isSuccess(run("/usr/bin/sudo", ["-n", helperPath, "--ping"]))
     }
 
-    static func rememberHomeSSID(_ ssid: String) {
-        guard !ssid.isEmpty else { return }
-        UserDefaults.standard.set(ssid, forKey: homeSSIDKey)
-    }
-
     // MARK: - networksetup parsing
 
     static func currentSSID(service: String) -> String {
@@ -1288,7 +1496,7 @@ final class GatewayModel: ObservableObject {
         for raw in output.split(separator: "\n") {
             let line = String(raw)
             if let value = field(line, prefix: "Current Wi-Fi Network:") {
-                return value
+                return value.lowercased() == "<redacted>" ? "" : value
             }
         }
         return ""
@@ -1345,13 +1553,7 @@ final class GatewayModel: ObservableObject {
     }
 
     static func ipValue(_ ip: String) -> UInt32? {
-        guard isIPv4(ip) else { return nil }
-        var value: UInt32 = 0
-        for part in ip.split(separator: ".") {
-            guard let number = UInt32(part) else { return nil }
-            value = (value << 8) | number
-        }
-        return value
+        NetworkPolicy.number(ip)
     }
 
     static func runHelper(service: String, ip: String, mask: String, router: String, dns: String) -> Result<Void, Error> {
@@ -1401,24 +1603,21 @@ final class GatewayModel: ObservableObject {
         /bin/cp \(shQuote(helperSource)) \(shQuote(helperPath))
         /usr/sbin/chown root:wheel \(shQuote(helperPath))
         /bin/chmod 755 \(shQuote(helperPath))
-        /bin/cat > \(shQuote(sudoersPath)) << 'SUDOERS'
+        rule=$(/usr/bin/mktemp /etc/sudoers.d/.gateswitch.XXXXXXXX)
+        trap '/bin/rm -f "$rule"' EXIT
+        /bin/cat > "$rule" << 'SUDOERS'
         \(user) ALL=(root) NOPASSWD: \(helperPath)
         SUDOERS
-        /bin/chmod 440 \(shQuote(sudoersPath))
-        /usr/sbin/visudo -cf \(shQuote(sudoersPath))
+        /bin/chmod 440 "$rule"
+        /usr/sbin/visudo -cf "$rule"
+        /bin/mv -f "$rule" \(shQuote(sudoersPath))
         \(command)
         """
 
-        let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("soft-router-toggle-install.sh")
-        do {
-            try script.write(to: tmp, atomically: true, encoding: .utf8)
-        } catch {
-            return .failure(SimpleError("写安装脚本失败：\(error.localizedDescription)"))
-        }
-
-        let apple = "do shell script \(asQuote("/bin/bash \(shQuote(tmp.path))")) with administrator privileges"
+        // Pass the script as data, not a writable file reopened after authorization.
+        let commandLine = "/bin/bash -c " + shQuote(script)
+        let apple = "do shell script \(asQuote(commandLine)) with administrator privileges"
         let result = run("/usr/bin/osascript", ["-e", apple])
-        try? FileManager.default.removeItem(at: tmp)
         if isSuccess(result) { invalidateHelperCache() }
         return result
     }
@@ -1463,35 +1662,8 @@ final class GatewayModel: ObservableObject {
             .filter { !$0.hasPrefix("An asterisk") && !$0.hasPrefix("*") && !$0.isEmpty }
     }
 
-    static func interfaceInfo(service: String) -> (ip: String, mask: String, router: String)? {
-        let output = shell("/usr/sbin/networksetup", ["-getinfo", service])
-        var ip = ""
-        var mask = ""
-        var router = ""
-        for raw in output.split(separator: "\n") {
-            let line = String(raw)
-            // "IPv6 Router:" and "IPv6 IP address:" must not overwrite IPv4.
-            if line.contains("IPv6") { continue }
-            if let value = field(line, prefix: "IP address:") {
-                ip = value
-            } else if let value = field(line, prefix: "Subnet mask:") {
-                mask = value
-            } else if let value = field(line, prefix: "Router:") {
-                router = value
-            }
-        }
-        if router.isEmpty || router.lowercased() == "none" {
-            if let fallback = defaultIPv4Gateway() {
-                router = fallback
-            }
-        }
-        if ip.isEmpty && mask.isEmpty && (router.isEmpty || router.lowercased() == "none") {
-            return nil
-        }
-        if router.lowercased() == "none" {
-            router = ""
-        }
-        return (ip, mask, router)
+    static func interfaceInfo(service: String) -> ServiceIPv4 {
+        ServiceIPv4(shell("/usr/sbin/networksetup", ["-getinfo", service]))
     }
 
     static func dnsServers(service: String) -> String {
@@ -1508,43 +1680,11 @@ final class GatewayModel: ObservableObject {
     }
 
     static func shell(_ launchPath: String, _ arguments: [String]) -> String {
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: launchPath)
-        task.arguments = arguments
-        let out = Pipe()
-        let err = Pipe()
-        task.standardOutput = out
-        task.standardError = err
-        do {
-            try task.run()
-        } catch {
-            return ""
-        }
-        let (data, _) = readPipes(out: out, err: err)
-        task.waitUntilExit()
-        return String(data: data, encoding: .utf8) ?? ""
-    }
-
-    static func defaultIPv4Gateway() -> String? {
-        let output = shell("/sbin/route", ["-n", "get", "default"])
-        for raw in output.split(separator: "\n") {
-            let line = String(raw).trimmingCharacters(in: .whitespaces)
-            if let value = field(line, prefix: "gateway:") ?? field(line, prefix: "Gateway:"), isIPv4(value) {
-                return value
-            }
-        }
-        return nil
+        shellWithTimeout(launchPath, arguments, timeout: 4)
     }
 
     static func isIPv4(_ ip: String) -> Bool {
-        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
-        guard parts.count == 4 else { return false }
-        for part in parts {
-            guard let n = Int(part), (0...255).contains(n), String(n) == String(part) else {
-                return false
-            }
-        }
-        return true
+        NetworkPolicy.number(ip) != nil
     }
 
     static func shQuote(_ s: String) -> String {
@@ -1552,7 +1692,7 @@ final class GatewayModel: ObservableObject {
     }
 
     static func asQuote(_ s: String) -> String {
-        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n") + "\""
     }
 }
 
@@ -1573,24 +1713,51 @@ private struct CardSurface: ViewModifier {
     }
 }
 
+private struct PanelButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.primary.opacity(!enabled ? 0 : configuration.isPressed ? 0.13 : hovering ? 0.07 : 0)))
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.94 : 1)
+            .opacity(enabled ? 1 : 0.45)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
+            .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.82), value: configuration.isPressed)
+            .onHover { hovering = $0 }
+    }
+}
+
 private struct IconButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var rotation = 0.0
     let systemName: String
     let help: String
     var active: Bool = false
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if systemName == "arrow.clockwise", !reduceMotion {
+                withAnimation(.easeOut(duration: 0.42)) { rotation += 360 }
+            }
+            action()
+        } label: {
             Image(systemName: systemName)
+                .rotationEffect(.degrees(rotation))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .frame(width: 24, height: 24)
+                .frame(width: 27, height: 27)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06))
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PanelButtonStyle())
+        .accessibilityLabel(help)
         .help(help)
     }
 }
@@ -1624,43 +1791,47 @@ private struct InfoRow: View {
 
 // MARK: - Root view
 
-/// Reports the natural height of the content to AppKit so the popover can
-/// size itself to exactly what is on screen.
-struct ContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 struct RootView: View {
     @EnvironmentObject var model: GatewayModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 11) {
+        VStack(spacing: 8) {
             HeaderBar()
-            StatusCard()
-            InfoCard()
-            StatusBannerView()
             PanelTabBar()
-            if let panel = model.activePanel {
-                panelContent(panel)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+            if model.activePanel == .settings {
+                Picker("设置分组", selection: $model.settingsPage) {
+                    ForEach(SettingsPage.allCases, id: \.self) { page in Text(page.rawValue).tag(page) }
+                }
+                .labelsHidden().pickerStyle(.segmented)
+                .transition(.opacity)
             }
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let panel = model.activePanel {
+                        StatusBannerView()
+                        panelContent(panel)
+                    } else {
+                        StatusCard()
+                        GatewayTiles()
+                        StatusBannerView()
+                        InfoCard()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 2).padding(.vertical, 2)
+            }
+            .id(model.activePanel == .settings ? model.settingsPage.rawValue : model.activePanel?.rawValue ?? "overview")
+            .transition(.opacity)
             Divider()
             FooterBar()
         }
-        .padding(14)
-        .background(
-            GeometryReader { geo in
-                Color.clear.preference(key: ContentHeightKey.self, value: geo.size.height)
-            }
-        )
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: .windowBackgroundColor))
         .preferredColorScheme(model.themeIsDark ? .dark : .light)
-        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: model.activePanel)
-        .onAppear { model.refresh(silent: true) }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: model.activePanel)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: model.settingsPage)
     }
 
     @ViewBuilder
@@ -1679,28 +1850,15 @@ struct RootView: View {
 
 private struct HeaderBar: View {
     @EnvironmentObject var model: GatewayModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 9) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color.accentColor, Color.accentColor.opacity(0.7)],
-                        startPoint: .top, endPoint: .bottom
-                    ))
-                    .frame(width: 26, height: 26)
-                Image(systemName: "network")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("网关切换")
-                    .font(.system(size: 13.5, weight: .semibold))
-                Text("菜单栏网关工具 · v\(GatewayModel.appVersion)")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable().frame(width: 34, height: 34).accessibilityHidden(true)
+            Text("GateSwitch").font(.system(size: 15, weight: .bold, design: .rounded))
+            Spacer(minLength: 2)
+            ProfilePicker().frame(maxWidth: 110)
             IconButton(systemName: "arrow.clockwise", help: "立即刷新") {
                 model.refresh()
             }
@@ -1708,7 +1866,7 @@ private struct HeaderBar: View {
                 systemName: model.themeIsDark ? "moon.fill" : "sun.max.fill",
                 help: model.themeIsDark ? "外观：深色 · 点击切换为浅色" : "外观：浅色 · 点击切换为深色"
             ) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     model.toggleTheme()
                 }
             }
@@ -1718,6 +1876,7 @@ private struct HeaderBar: View {
 
 private struct StatusCard: View {
     @EnvironmentObject var model: GatewayModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var accent: Color { model.isOn ? .blue : .teal }
 
@@ -1732,11 +1891,11 @@ private struct StatusCard: View {
                     .foregroundStyle(accent)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(model.isOn ? "已连接\(model.onName)" : "已直连\(model.offName)")
+                Text(model.changingNetwork ? "正在更新网络…" : model.statusText)
                     .font(.system(size: 13, weight: .semibold))
                 Text(model.currentRouter.isEmpty ? "网关 —" : model.currentRouter)
-                    .font(.system(size: 16, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 20, weight: .semibold, design: .rounded)).monospacedDigit()
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
                 HStack(spacing: 4) {
                     Image(systemName: reachabilityIcon)
@@ -1756,7 +1915,8 @@ private struct StatusCard: View {
             .controlSize(.small)
             .labelsHidden()
             .tint(accent)
-            .disabled(model.busy)
+            .accessibilityLabel("切换网关")
+            .disabled(model.changingNetwork)
         }
         .padding(12)
         .background(
@@ -1777,7 +1937,7 @@ private struct StatusCard: View {
                 .padding(.vertical, 10)
                 .padding(.leading, 3)
         }
-        .animation(.easeInOut(duration: 0.28), value: model.isOn)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: model.isOn)
     }
 
     private var reachabilityIcon: String {
@@ -1787,16 +1947,12 @@ private struct StatusCard: View {
         return "circle.fill"
     }
 
-    // Avoid echoing the card title ("已连接软路由") a second time. Only show
-    // statusText when something actually needs the user's attention.
     private var subLine: String {
+        if model.missedChecks > 0 { return "自动回退检测 · \(model.missedChecks)/3 次无响应" }
+        if model.failoverEnabled && !model.managesManual { return "切换一次网关后启用自动回退" }
+        if model.failoverEnabled, model.isOn, let reach = model.gatewayReachability { return reach + " · 回退已启用" }
         if let reach = model.gatewayReachability { return reach }
-        if model.onGateway.isEmpty && model.offGateway.isEmpty { return model.statusText }
-        if !model.currentRouter.isEmpty,
-           model.currentRouter != model.onGateway,
-           model.currentRouter != model.offGateway {
-            return model.statusText
-        }
+        if model.currentRouter.isEmpty { return "检查网卡连接或点击刷新" }
         return model.hotKeyEnabled ? "⌥⌘G 快速切换 · 点击开关" : "点击开关切换网关"
     }
 }
@@ -1805,7 +1961,7 @@ private struct InfoCard: View {
     @EnvironmentObject var model: GatewayModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: "info.circle")
                     .font(.system(size: 10, weight: .semibold))
@@ -1823,11 +1979,10 @@ private struct InfoCard: View {
                     }
                     .foregroundStyle(Color.accentColor)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PanelButtonStyle())
                 .help("复制全部网络信息到剪贴板")
             }
             Divider().opacity(0.45)
-            InfoRow(icon: "network", label: "当前网关", value: model.currentRouter, mono: true)
             InfoRow(icon: "desktopcomputer", label: "本机 IP", value: model.currentIP, mono: true)
             InfoRow(icon: "square.on.square", label: "子网掩码", value: model.currentMask, mono: true)
             InfoRow(icon: "globe", label: "DNS", value: model.currentDNS.isEmpty ? "自动获取" : model.currentDNS, mono: true)
@@ -1885,7 +2040,10 @@ private struct StatusBannerView: View {
 private struct PanelTabBar: View {
     @EnvironmentObject var model: GatewayModel
 
-    private let items: [(Panel, String, String)] = [
+    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let items: [(Panel?, String, String)] = [
+        (nil, "概览", "square.grid.2x2"),
         (.diagnostics, "诊断", "waveform.path.ecg"),
         (.history, "记录", "clock.arrow.circlepath"),
         (.settings, "设置", "gearshape"),
@@ -1893,30 +2051,34 @@ private struct PanelTabBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 6) {
-            ForEach(items, id: \.0) { panel, title, icon in
+        HStack(spacing: 3) {
+            ForEach(items, id: \.1) { panel, title, icon in
+                let selected = model.activePanel == panel
                 Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
-                        model.togglePanel(panel)
-                    }
+                    model.activePanel = panel
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: icon).font(.system(size: 10))
                         Text(title).font(.caption)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(model.activePanel == panel
-                                  ? Color.accentColor.opacity(0.16)
-                                  : Color.primary.opacity(0.05))
-                    )
-                    .foregroundStyle(model.activePanel == panel ? Color.accentColor : Color.secondary)
+                    .padding(.vertical, 7)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    .background {
+                        if selected {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.16))
+                                .matchedGeometryEffect(id: "selection", in: selection)
+                        }
+                    }
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PanelButtonStyle())
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.045)))
+        .animation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9), value: model.activePanel)
     }
 }
 
@@ -1935,8 +2097,8 @@ private struct FooterBar: View {
                 .foregroundStyle(.secondary)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .disabled(model.busy)
+            .buttonStyle(PanelButtonStyle())
+            .disabled(model.changingNetwork)
             Spacer()
             Text("更新于 \(GatewayModel.shortTime(model.lastUpdated))")
                 .font(.caption2)
@@ -1980,24 +2142,30 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
+            switch model.settingsPage {
+            case .profiles:
+            SettingsGroup(title: "网络方案", icon: "square.stack.3d.up") {
+                ProfileEditor()
+            }
             SettingsGroup(title: "网络接口", icon: "network") {
-                Picker("网卡", selection: $model.service) {
+                Picker("网卡", selection: Binding(get: { model.service }, set: { name in
+                    model.service = name
+                    model.serviceChanged()
+                })) {
                     ForEach(model.services, id: \.self) { name in
                         Text(name).tag(name)
                     }
                 }
-                .onChange(of: model.service) { _ in
-                    model.persist()
-                    model.refresh(silent: true)
-                }
             }
 
+            case .gateways:
             SettingsGroup(title: "网关地址", icon: "arrow.left.arrow.right") {
                 addressField(label: "打开时 · \(model.onName)", placeholder: "192.168.1.2", text: $model.onGateway)
                 addressField(label: "关闭时 · \(model.offName)", placeholder: "192.168.1.1", text: $model.offGateway)
-                Text("两个地址都必须是合法 IPv4，才能切换。")
+                let duplicate = !model.onGateway.isEmpty && model.onGateway == model.offGateway
+                Text(duplicate ? "两个网关地址不能相同" : "请填写与本机同一子网的两个不同 IPv4 地址。")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(duplicate ? Color.orange : Color.secondary)
             }
 
             SettingsGroup(title: "显示名称", icon: "tag") {
@@ -2005,6 +2173,7 @@ struct SettingsView: View {
                 nameField("关闭时", text: $model.offLabel)
             }
 
+            case .dns:
             SettingsGroup(title: "DNS", icon: "globe") {
                 Picker("模式", selection: $model.dnsMode) {
                     Text("跟随网关").tag("follow")
@@ -2021,7 +2190,18 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            SettingsGroup(title: "故障与恢复", icon: "shield.lefthalf.filled") {
+                RecoveryControls()
+            }
+            case .general:
             SettingsGroup(title: "通用", icon: "gearshape") {
+                Picker("菜单栏", selection: $model.menuMode) {
+                    Text("仅图标").tag("icon")
+                    Text("网关名").tag("name")
+                    Text("延迟").tag("latency")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: model.menuMode) { _ in model.persist() }
                 Toggle("开机自动启动", isOn: Binding(
                     get: { model.launchAtLogin },
                     set: { model.setLaunchAtLogin($0) }
@@ -2034,9 +2214,11 @@ struct SettingsView: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            }
         }
-        .onChange(of: model.onGateway) { _ in model.persist() }
-        .onChange(of: model.offGateway) { _ in model.persist() }
+        .disabled(model.changingNetwork)
+        .onChange(of: model.onGateway) { _ in model.gatewayEdited() }
+        .onChange(of: model.offGateway) { _ in model.gatewayEdited() }
         .onChange(of: model.onLabel) { _ in model.persist() }
         .onChange(of: model.offLabel) { _ in model.persist() }
         .onChange(of: model.customDNS) { _ in model.persist() }
@@ -2045,11 +2227,11 @@ struct SettingsView: View {
     private var dnsHint: String {
         switch model.dnsMode {
         case "custom":
-            return "切换网关时使用下面填写的 DNS；离开家庭网络时会恢复为自动获取。"
+            return "切换网关时使用下面填写的 DNS；离开方案网络时会恢复为自动获取。"
         case "keep":
             return "切换时完全不改动 DNS，保留系统当前设置。"
         default:
-            return "切换时把 DNS 设为当前网关；离开家庭网络时恢复为自动获取。"
+            return "切换时把 DNS 设为当前网关；离开方案网络时恢复为自动获取。"
         }
     }
 
@@ -2108,7 +2290,7 @@ struct DiagnosticsView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(model.diagnosing)
+                .disabled(model.diagnosing || model.changingNetwork)
             }
 
             if model.diagnostics.isEmpty, !model.diagnosing {
@@ -2159,7 +2341,7 @@ struct HistoryView: View {
                 if !model.history.isEmpty {
                     Button("清空") { model.clearHistory() }
                         .font(.caption2)
-                        .buttonStyle(.plain)
+                        .buttonStyle(PanelButtonStyle())
                         .foregroundStyle(Color.accentColor)
                 }
             }
@@ -2235,7 +2417,7 @@ struct AboutView: View {
                      model.helperReady ? Color.green : Color.orange)
             aboutRow("开机自启", model.launchAtLogin ? "已开启" : "未开启", .secondary)
             aboutRow("全局快捷键", model.hotKeyEnabled ? "⌥⌘G 已启用" : "未启用", .secondary)
-            Text("只修改本机网关与 DNS，不联网、不上传任何数据。")
+            Text("配置与记录保存在本机。诊断会访问测试 IP 并查询 DNS。")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -2250,7 +2432,7 @@ struct AboutView: View {
                 }
                 .foregroundStyle(Color.accentColor)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PanelButtonStyle())
         }
         .padding(10)
         .modifier(CardSurface())

@@ -14,10 +14,11 @@ OUT="${1:-$ROOT/build/GateSwitch.zip}"
 STAGE="$(mktemp -d -t gateswitch-package)"
 trap 'rm -rf "$STAGE"' EXIT
 
-# build.sh stops a running GateSwitch, then ad-hoc signs the app.
+# Build in isolation, without touching the installed application.
 "$ROOT/build.sh" "$STAGE/GateSwitch.app"
 
 mkdir -p "$(dirname "$OUT")"
-rm -f "$OUT"
-ditto -c -k --keepParent "$STAGE/GateSwitch.app" "$OUT"
+ditto -c -k --keepParent "$STAGE/GateSwitch.app" "$STAGE/release.zip"
+unzip -tq "$STAGE/release.zip"
+mv -f "$STAGE/release.zip" "$OUT"
 echo "Packaged $OUT"
